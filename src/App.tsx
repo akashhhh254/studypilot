@@ -21,6 +21,7 @@ import { ExpensesPage } from './pages/ExpensesPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { FocusModePage } from './pages/FocusModePage';
 import { SettingsPage } from './pages/SettingsPage';
+import { PortfolioFooterPreviewPage } from './pages/PortfolioFooterPreviewPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
@@ -53,6 +54,7 @@ export default function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<LandingPage />} />
+          <Route path="/portfolio-footer" element={<PortfolioFooterPreviewPage />} />
           <Route path="/login" element={<LoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />

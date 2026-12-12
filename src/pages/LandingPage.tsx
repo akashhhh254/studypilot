@@ -21,6 +21,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { SplashScreen } from '../components/SplashScreen';
+import { PortfolioFooter } from '../components/PortfolioFooter';
 import { useStudyPilot } from '../context/StudyPilotContext';
 
 const FEATURES = [
@@ -588,39 +589,17 @@ export function LandingPage() {
       </section>
 
       {/* Footer */}
-      <footer className="border-t border-neutral-200 bg-white py-10">
-        <div className="mx-auto flex max-w-6xl flex-col items-start justify-between gap-6 px-4 sm:flex-row sm:items-center sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-7 w-7 items-center justify-center rounded-md bg-blue-600 text-white">
-              <GraduationCap className="h-4 w-4" />
-            </div>
-            <div>
-              <span className="font-display text-sm font-bold text-neutral-950">StudyPilot</span>
-              <p className="text-xs text-neutral-500">
-                Your Study Life, Organized. Your Future, Accelerated.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-6 text-xs text-neutral-500">
-            <a href="#features" className="hover:text-neutral-950">
-              Features
-            </a>
-            <a href="#how-it-works" className="hover:text-neutral-950">
-              How It Works
-            </a>
-            <a href="#faq" className="hover:text-neutral-950">
-              FAQ
-            </a>
-            <Link to="/login" className="hover:text-neutral-950">
-              Login
-            </Link>
-            <Link to="/register" className="hover:text-neutral-950">
-              Register
-            </Link>
-          </div>
-        </div>
-      </footer>
+      <PortfolioFooter
+        brandHandle="AkaX"
+        tagline="Developer & Creator"
+        navLinks={[
+          { label: 'Home', href: '#' },
+          { label: 'Features', href: '#features' },
+          { label: 'How It Works', href: '#how-it-works' },
+          { label: 'FAQ', href: '#faq' },
+          { label: 'Portfolio Footer', href: '/portfolio-footer' },
+        ]}
+      />
     </div>
   );
 }

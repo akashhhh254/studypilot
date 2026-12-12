@@ -191,6 +191,10 @@ export function mapFirebaseAuthError(error: unknown): string {
       return 'Browser blocked the Google sign-in popup. Allow popups for this site and try again.';
     case 'auth/operation-not-allowed':
       return 'Email/Password sign-in is not yet enabled in Firebase Console for this project. Enable it under Authentication -> Sign-in method, or use Continue with Google.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      return `The domain "${host}" is not yet authorized in Firebase Authentication. Add "${host}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    }
     case 'auth/too-many-requests':
       return 'Too many attempts. Please wait a moment before trying again.';
     default:
