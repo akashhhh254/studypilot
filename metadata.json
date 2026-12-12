@@ -1,0 +1,6 @@
+{
+  "name": "StudyPilot",
+  "description": "Study Smarter. Stay Organized. Achieve More. A unified academic productivity workspace for syllabus tracking, smart study planning, assignments, PDF notes, quizzes, and analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
