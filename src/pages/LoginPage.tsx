@@ -5,7 +5,7 @@ import { useStudyPilot } from '../context/StudyPilotContext';
 import { Button, INPUT_CLASS, LABEL_CLASS } from '../components/ui/Primitives';
 
 export function LoginPage() {
-  const { user, profile, authReady, loginWithGoogle, loginWithEmail } = useStudyPilot();
+  const { user, profile, authReady, profileReady, loginWithGoogle, loginWithEmail } = useStudyPilot();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -13,7 +13,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  if (authReady && user) {
+  if (authReady && profileReady && user) {
     return <Navigate to={profile?.onboardingCompleted ? '/dashboard' : '/onboarding'} replace />;
   }
 

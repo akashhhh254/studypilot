@@ -9,6 +9,7 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Clock,
   FileText,
   GraduationCap,
@@ -49,6 +50,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { to: '/assignments', label: 'Assignments', icon: CheckSquare },
       { to: '/notes', label: 'Notes & PDF Library', icon: FileText },
+      { to: '/mock-tests', label: 'Mock Tests', icon: ClipboardCheck },
       { to: '/quiz', label: 'Quizzes & Practice', icon: HelpCircle },
       { to: '/revision', label: 'Revision Center', icon: RefreshCw },
       { to: '/focus', label: 'Focus Mode', icon: Clock },

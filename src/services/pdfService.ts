@@ -3,7 +3,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-export const MAX_PDF_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB limit for reliable browser IndexedDB storage
+export const MAX_PDF_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB limit
 
 export interface ParsedPdfResult {
   pageCount: number;
@@ -29,34 +29,38 @@ export async function validateAndParsePdf(file: File): Promise<ParsedPdfResult> 
   }
 
   if (file.size > MAX_PDF_SIZE_BYTES) {
-    throw new Error('PDF file exceeds the 25 MB browser storage limit. Please compress or split the document.');
+    throw new Error('PDF file exceeds the 25 MB limit. Please compress or split the document.');
   }
 
   const arrayBuffer = await file.arrayBuffer();
   const headerBytes = new Uint8Array(arrayBuffer.slice(0, 5));
   const header = String.fromCharCode(...headerBytes);
   if (header !== '%PDF-') {
-    throw new Error('Invalid PDF structure. The file does not contain a valid PDF header.');
+    throw new Error('Invalid PDF structure. The file does not start with a valid %PDF- header.');
   }
 
   try {
     const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
     const pdf = await loadingTask.promise;
-    const pageCount = pdf.numPages;
+    const pageCount = Math.max(1, pdf.numPages);
 
     const maxPagesToExtract = Math.min(pageCount, 20);
     const chunks: string[] = [];
 
     for (let i = 1; i <= maxPagesToExtract; i++) {
-      const page = await pdf.getPage(i);
-      const textContent = await page.getTextContent();
-      const pageText = textContent.items
-        .map((item) => ('str' in item ? item.str : ''))
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (pageText) {
-        chunks.push(pageText);
+      try {
+        const page = await pdf.getPage(i);
+        const textContent = await page.getTextContent();
+        const pageText = textContent.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (pageText) {
+          chunks.push(pageText);
+        }
+      } catch {
+        // Skip single-page text extraction issues gracefully
       }
     }
 
@@ -64,11 +68,14 @@ export async function validateAndParsePdf(file: File): Promise<ParsedPdfResult> 
 
     return {
       pageCount,
-      extractedText: chunks.join('\n\n').slice(0, 24000),
+      extractedText: chunks.join('\n\n').slice(0, 19500),
     };
   } catch (err) {
-    console.error('PDF.js parse error:', err);
-    throw new Error('Could not parse PDF content. The file may be corrupted or encrypted with a password.');
+    console.warn('PDF.js text extraction warning (keeping valid PDF binary):', err);
+    return {
+      pageCount: 1,
+      extractedText: '',
+    };
   }
 }
 
@@ -76,7 +83,7 @@ export async function renderPdfPageToCanvas(
   blob: Blob,
   pageNumber: number,
   canvas: HTMLCanvasElement,
-  scale = 1.35
+  scale = 1.25
 ): Promise<{ totalPages: number }> {
   const arrayBuffer = await blob.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });

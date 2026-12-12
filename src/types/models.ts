@@ -25,6 +25,8 @@ export interface UserProfile {
   institution?: string;
   semesterOrYear?: string;
   dailyStudyHours?: number;
+  weeklyStudyGoalHours?: number;
+  subjectTargetPercent?: number;
   preferredTimeSlot?: PreferredTimeSlot;
   studyGoals?: string;
   onboardingCompleted: boolean;
@@ -109,6 +111,12 @@ export interface NoteRecord {
   fileName?: string;
   fileSize?: number;
   pageCount?: number;
+  mimeType?: string;
+  description?: string;
+  storagePath?: string;
+  storageMode?: 'indexeddb' | 'firebase-storage';
+  uploadedAt?: string;
+  lastOpenedAt?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -118,6 +126,8 @@ export interface QuizRecord {
   userId: string;
   subjectId?: string;
   topicName: string;
+  difficulty?: DifficultyLevel;
+  tags?: string[];
   question: string;
   options: string[];
   correctIndex: number;
@@ -135,6 +145,69 @@ export interface QuizAttempt {
   correctCount: number;
   scorePercent: number;
   durationSeconds: number;
+  createdAt?: unknown;
+}
+
+export interface MockTest {
+  id: string;
+  userId: string;
+  subjectId?: string;
+  subjectName?: string;
+  title: string;
+  instructions?: string;
+  durationMinutes: number;
+  totalQuestions: number;
+  marksPerCorrect: number;
+  negativeMarks: number;
+  totalMarks: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MockQuestion {
+  id: string;
+  userId: string;
+  testId: string;
+  subjectId?: string;
+  topicName: string;
+  difficulty: DifficultyLevel;
+  tags?: string[];
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation?: string;
+  orderIndex: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface MockAnswerEntry {
+  questionId: string;
+  topicName: string;
+  selectedIndex: number | null;
+  correctIndex: number;
+  isCorrect: boolean;
+  markedForReview: boolean;
+}
+
+export interface MockTestAttempt {
+  id: string;
+  userId: string;
+  testId: string;
+  testTitle: string;
+  subjectId?: string;
+  subjectName?: string;
+  totalQuestions: number;
+  attemptedCount: number;
+  correctCount: number;
+  incorrectCount: number;
+  unattemptedCount: number;
+  score: number;
+  totalMarks: number;
+  percentage: number;
+  accuracy: number;
+  durationSeconds: number;
+  answers: MockAnswerEntry[];
   createdAt?: unknown;
 }
 

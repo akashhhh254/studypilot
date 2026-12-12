@@ -1,7 +1,7 @@
 # StudyPilot Firestore Security Specification
 
 ## 1. Data Invariants
-1. **Strict User Isolation (PII & Workspace)**: Every user document `/users/{userId}` and every nested subcollection (`/subjects/`, `/topics/`, `/tasks/`, `/events/`, `/notes/`, `/quizzes/`, `/quizAttempts/`, `/flashcards/`, `/attendance/`, `/grades/`, `/expenses/`, `/studySessions/`) is strictly private to the authenticated owner (`request.auth.uid == userId`).
+1. **Strict User Isolation (PII & Workspace)**: Every user document `/users/{userId}` and every nested subcollection (`/subjects/`, `/topics/`, `/tasks/`, `/events/`, `/notes/`, `/quizzes/`, `/quizAttempts/`, `/flashcards/`, `/attendance/`, `/grades/`, `/expenses/`, `/studySessions/`, `/mockTests/`, `/mockQuestions/`, `/mockAttempts/`) is strictly private to the authenticated owner (`request.auth.uid == userId`).
 2. **Identity Integrity**: On creation, `incoming().userId == request.auth.uid` (and `incoming().uid == request.auth.uid` on profile). On update, `userId` / `uid` and `createdAt` are immutable.
 3. **Temporal Integrity**: `createdAt` must equal `request.time` on create; `updatedAt` must equal `request.time` on create and update.
 4. **No Ghost Fields / Shadow Updates**: Every create validates `keys().hasAll(...)` and `keys().hasOnly(...)`; every update validates `affectedKeys().hasOnly(...)` along with full `isValid[Entity](incoming())` checks.

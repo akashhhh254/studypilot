@@ -1,16 +1,24 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { browserLocalPersistence, getAuth, GoogleAuthProvider, setPersistence } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+export const storage = getStorage(app);
+
+void setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('Could not enforce browserLocalPersistence:', err);
+});
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const FIREBASE_STORAGE_BUCKET = firebaseConfig.storageBucket;
 
 export enum OperationType {
   CREATE = 'create',
@@ -74,7 +82,6 @@ export async function testFirestoreConnection(): Promise<{ ok: boolean; error?: 
       console.error('Please check your Firebase configuration.', msg);
       return { ok: false, error: msg };
     }
-    // Permission denied on /test/connection simply confirms server connectivity is live
     return { ok: true };
   }
 }

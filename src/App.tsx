@@ -1,4 +1,5 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { StudyPilotProvider, useStudyPilot } from './context/StudyPilotContext';
 import { PageSkeleton } from './components/ui/Primitives';
 import { LandingPage } from './pages/LandingPage';
@@ -13,6 +14,7 @@ import { PlannerPage } from './pages/PlannerPage';
 import { CalendarPage } from './pages/CalendarPage';
 import { AssignmentsPage } from './pages/AssignmentsPage';
 import { NotesLibraryPage } from './pages/NotesLibraryPage';
+import { MockTestsPage } from './pages/MockTestsPage';
 import { QuizPage } from './pages/QuizPage';
 import { RevisionPage } from './pages/RevisionPage';
 import { AttendancePage } from './pages/AttendancePage';
@@ -25,9 +27,9 @@ import { PortfolioFooterPreviewPage } from './pages/PortfolioFooterPreviewPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { user, profile, authReady } = useStudyPilot();
+  const { user, profile, authReady, profileReady } = useStudyPilot();
 
-  if (!authReady) {
+  if (!authReady || (user && !profileReady)) {
     return (
       <div className="min-h-screen bg-white p-8">
         <div className="mx-auto max-w-5xl">
@@ -50,9 +52,10 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   return (
-    <StudyPilotProvider>
-      <BrowserRouter>
-        <Routes>
+    <ErrorBoundary>
+      <StudyPilotProvider>
+        <BrowserRouter>
+          <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/portfolio-footer" element={<PortfolioFooterPreviewPage />} />
           <Route path="/login" element={<LoginPage />} />
@@ -113,6 +116,14 @@ export default function App() {
             element={
               <RequireAuth>
                 <NotesLibraryPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/mock-tests"
+            element={
+              <RequireAuth>
+                <MockTestsPage />
               </RequireAuth>
             }
           />
@@ -182,8 +193,9 @@ export default function App() {
           />
 
           <Route path="*" element={<NotFoundPage />} />
-        </Routes>
-      </BrowserRouter>
-    </StudyPilotProvider>
+          </Routes>
+        </BrowserRouter>
+      </StudyPilotProvider>
+    </ErrorBoundary>
   );
 }

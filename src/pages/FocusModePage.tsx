@@ -164,6 +164,19 @@ export function FocusModePage() {
     [studySessions]
   );
 
+  const todayFocusMinutes = useMemo(
+    () =>
+      studySessions
+        .filter(
+          (s) =>
+            s.date === today &&
+            s.status === 'completed' &&
+            s.sessionType !== 'break'
+        )
+        .reduce((acc, s) => acc + s.durationMinutes, 0),
+    [studySessions, today]
+  );
+
   return (
     <AppShell
       title="Study Focus Mode"
@@ -271,13 +284,23 @@ export function FocusModePage() {
             {mode === 'focus' && secondsLeft < focusMinutes * 60 && (
               <Button variant="secondary" size="lg" onClick={handleLogEarly}>
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                Finish & Log Now
+                Finish &amp; Log Now
               </Button>
             )}
           </div>
         </div>
 
         <div className="space-y-6 lg:col-span-5">
+          <div className="rounded-xl border border-neutral-200 bg-white p-5">
+            <p className="text-xs font-medium text-neutral-500">Daily Focus Time (Today)</p>
+            <p className="mt-1 font-display text-3xl font-bold tabular-nums text-neutral-950">
+              {Math.floor(todayFocusMinutes / 60)}h {todayFocusMinutes % 60}m
+            </p>
+            <p className="mt-1 text-xs text-neutral-500 tabular-nums">
+              {todayFocusMinutes} minutes completed today
+            </p>
+          </div>
+
           <div className="rounded-xl border border-neutral-200 bg-white p-5 space-y-4">
             <h2 className="font-display text-base font-semibold text-neutral-950">
               Link Session to Subject / Topic

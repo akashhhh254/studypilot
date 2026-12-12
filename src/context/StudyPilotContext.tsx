@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -23,9 +23,10 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import { deletePdfBlob, savePdfBlob } from '../db/pdfBlobStore';
+import { deletePdfBlob } from '../db/pdfBlobStore';
 import { checkAiAvailability } from '../services/aiService';
 import { validateAndParsePdf } from '../services/pdfService';
+import { deletePdfBinary, startPdfBinaryPersist } from '../services/pdfStorageService';
 import type {
   AssignmentTask,
   AttendanceRecord,
@@ -33,6 +34,9 @@ import type {
   ExpenseRecord,
   Flashcard,
   GradeRecord,
+  MockQuestion,
+  MockTest,
+  MockTestAttempt,
   NoteRecord,
   PreferredTimeSlot,
   QuizAttempt,
@@ -62,10 +66,25 @@ interface OnboardingPayload {
   initialSubjects?: Array<{ name: string; code?: string; examDate?: string }>;
 }
 
+export interface UploadPdfOptions {
+  subjectId?: string;
+  title?: string;
+  description?: string;
+  tags?: string[];
+  onProgress?: (percent: number) => void;
+  registerCancel?: (cancelFn: () => void) => void;
+}
+
+export interface UploadPdfResult {
+  note: NoteRecord;
+  cloudFallbackWarning?: string;
+}
+
 interface StudyPilotContextValue {
   user: User | null;
   profile: UserProfile | null;
   authReady: boolean;
+  profileReady: boolean;
   dataLoading: boolean;
   aiAvailable: boolean;
   sidebarCollapsed: boolean;
@@ -93,6 +112,9 @@ interface StudyPilotContextValue {
   notes: NoteRecord[];
   quizzes: QuizRecord[];
   quizAttempts: QuizAttempt[];
+  mockTests: MockTest[];
+  mockQuestions: MockQuestion[];
+  mockAttempts: MockTestAttempt[];
   flashcards: Flashcard[];
   attendance: AttendanceRecord[];
   grades: GradeRecord[];
@@ -121,16 +143,28 @@ interface StudyPilotContextValue {
   deleteEvent: (eventId: string) => Promise<void>;
 
   // Notes & PDF Library CRUD
-  createTextNote: (data: { title: string; subjectId?: string; content: string; tags?: string[] }) => Promise<void>;
+  createTextNote: (data: { title: string; subjectId?: string; content: string; tags?: string[] }) => Promise<NoteRecord | undefined>;
   updateNote: (note: NoteRecord) => Promise<void>;
-  uploadPdfNote: (file: File, subjectId?: string, title?: string, tags?: string[]) => Promise<void>;
+  markNoteOpened: (noteId: string) => Promise<void>;
+  uploadPdfNote: (file: File, options?: UploadPdfOptions) => Promise<UploadPdfResult>;
   deleteNote: (noteId: string) => Promise<void>;
 
   // Quizzes & Attempts
   addQuizQuestion: (data: Omit<QuizRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
+  updateQuizQuestion: (quiz: QuizRecord) => Promise<void>;
   addQuizQuestionsBatch: (items: Omit<QuizRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>[]) => Promise<void>;
   deleteQuizQuestion: (quizId: string) => Promise<void>;
   recordQuizAttempt: (attempt: Omit<QuizAttempt, 'id' | 'userId' | 'createdAt'>) => Promise<QuizAttempt>;
+
+  // Mock Tests, Questions & Attempts
+  addMockTest: (data: Omit<MockTest, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => Promise<MockTest>;
+  updateMockTest: (test: MockTest) => Promise<void>;
+  deleteMockTest: (testId: string) => Promise<void>;
+  addMockQuestion: (data: Omit<MockQuestion, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => Promise<MockQuestion>;
+  addMockQuestionsBatch: (items: Omit<MockQuestion, 'id' | 'userId' | 'createdAt' | 'updatedAt'>[]) => Promise<void>;
+  updateMockQuestion: (question: MockQuestion) => Promise<void>;
+  deleteMockQuestion: (questionId: string) => Promise<void>;
+  recordMockAttempt: (attempt: Omit<MockTestAttempt, 'id' | 'userId' | 'createdAt'>) => Promise<MockTestAttempt>;
 
   // Flashcards
   addFlashcard: (data: Omit<Flashcard, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => Promise<void>;
@@ -157,6 +191,9 @@ interface StudyPilotContextValue {
   updateStudySession: (session: StudySession) => Promise<void>;
   toggleStudySessionComplete: (session: StudySession) => Promise<void>;
   deleteStudySession: (sessionId: string) => Promise<void>;
+
+  // Backup Restore
+  restoreBackupJson: (backup: Record<string, unknown>) => Promise<{ restoredCount: number }>;
 }
 
 const StudyPilotContext = createContext<StudyPilotContextValue | null>(null);
@@ -167,6 +204,14 @@ function makeId(prefix: string): string {
       ? crypto.randomUUID().slice(0, 12)
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   return `${prefix}-${raw}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function sanitizeId(raw: unknown, fallbackPrefix: string): string {
+  if (typeof raw === 'string') {
+    const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
+    if (cleaned.length >= 1) return cleaned;
+  }
+  return makeId(fallbackPrefix);
 }
 
 export function mapFirebaseAuthError(error: unknown): string {
@@ -206,10 +251,13 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [profileReady, setProfileReady] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
   const [aiAvailable, setAiAvailable] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const isRegisteringRef = useRef(false);
 
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [topics, setTopics] = useState<SyllabusTopic[]>([]);
@@ -218,6 +266,9 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
   const [notes, setNotes] = useState<NoteRecord[]>([]);
   const [quizzes, setQuizzes] = useState<QuizRecord[]>([]);
   const [quizAttempts, setQuizAttempts] = useState<QuizAttempt[]>([]);
+  const [mockTests, setMockTests] = useState<MockTest[]>([]);
+  const [mockQuestions, setMockQuestions] = useState<MockQuestion[]>([]);
+  const [mockAttempts, setMockAttempts] = useState<MockTestAttempt[]>([]);
   const [flashcards, setFlashcards] = useState<Flashcard[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [grades, setGrades] = useState<GradeRecord[]>([]);
@@ -254,39 +305,61 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         setNotes([]);
         setQuizzes([]);
         setQuizAttempts([]);
+        setMockTests([]);
+        setMockQuestions([]);
+        setMockAttempts([]);
         setFlashcards([]);
         setAttendance([]);
         setGrades([]);
         setExpenses([]);
         setStudySessions([]);
         setAuthReady(true);
+        setProfileReady(true);
+        setDataLoading(false);
         return;
       }
 
+      setAuthReady(true);
+      if (isRegisteringRef.current) {
+        // registerWithEmail is creating the authoritative profile document; avoid race
+        return;
+      }
+
+      setProfileReady(false);
       setDataLoading(true);
       const profileRef = doc(db, 'users', firebaseUser.uid);
       try {
         const snap = await getDoc(profileRef);
         if (snap.exists()) {
           setProfile(snap.data() as UserProfile);
-        } else {
+        } else if (!isRegisteringRef.current) {
           const newProfile: UserProfile = {
             uid: firebaseUser.uid,
-            fullName: (firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Student').slice(0, 120),
+            fullName: (
+              firebaseUser.displayName ||
+              firebaseUser.email?.split('@')[0] ||
+              'Student'
+            ).slice(0, 120),
             email: (firebaseUser.email || 'student@studypilot.app').slice(0, 160),
             dailyStudyHours: 3,
+            weeklyStudyGoalHours: 21,
+            subjectTargetPercent: 80,
             preferredTimeSlot: 'evening',
             onboardingCompleted: false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
           await setDoc(profileRef, newProfile);
-          setProfile({ ...newProfile, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+          setProfile({
+            ...newProfile,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          });
         }
       } catch (err) {
         console.error('Error loading/creating user profile:', err);
       } finally {
-        setAuthReady(true);
+        setProfileReady(true);
         setDataLoading(false);
       }
     });
@@ -320,7 +393,10 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
     const unsubProfile = onSnapshot(
       doc(db, 'users', uid),
       (snap) => {
-        if (snap.exists()) setProfile(snap.data() as UserProfile);
+        if (snap.exists()) {
+          setProfile(snap.data() as UserProfile);
+          setProfileReady(true);
+        }
       },
       (error) => handleFirestoreError(error, OperationType.GET, `users/${uid}`)
     );
@@ -334,6 +410,9 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
       sub<NoteRecord>('notes', setNotes),
       sub<QuizRecord>('quizzes', setQuizzes),
       sub<QuizAttempt>('quizAttempts', setQuizAttempts),
+      sub<MockTest>('mockTests', setMockTests),
+      sub<MockQuestion>('mockQuestions', setMockQuestions, 400),
+      sub<MockTestAttempt>('mockAttempts', setMockAttempts),
       sub<Flashcard>('flashcards', setFlashcards),
       sub<AttendanceRecord>('attendance', setAttendance),
       sub<GradeRecord>('grades', setGrades),
@@ -356,9 +435,10 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   const registerWithEmail = useCallback(async (fullName: string, email: string, password: string) => {
+    isRegisteringRef.current = true;
     try {
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      const trimmedName = fullName.trim().slice(0, 120);
+      const trimmedName = fullName.trim().slice(0, 120) || 'Student';
       await updateProfile(cred.user, { displayName: trimmedName });
       const profileRef = doc(db, 'users', cred.user.uid);
       const initialProfile: UserProfile = {
@@ -366,15 +446,25 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         fullName: trimmedName,
         email: (cred.user.email || email).trim().slice(0, 160),
         dailyStudyHours: 3,
+        weeklyStudyGoalHours: 21,
+        subjectTargetPercent: 80,
         preferredTimeSlot: 'evening',
         onboardingCompleted: false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
       await setDoc(profileRef, initialProfile);
-      setProfile(initialProfile);
+      setProfile({
+        ...initialProfile,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      setProfileReady(true);
+      setAuthReady(true);
     } catch (err) {
       throw new Error(mapFirebaseAuthError(err));
+    } finally {
+      isRegisteringRef.current = false;
     }
   }, []);
 
@@ -405,13 +495,25 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
       const path = `users/${uid}`;
       try {
         const allowedPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
-        const allowedKeys = [
-          'fullName', 'email', 'educationLevel', 'courseOrClass', 'institution',
-          'semesterOrYear', 'dailyStudyHours', 'preferredTimeSlot', 'studyGoals', 'onboardingCompleted',
-        ] as const;
-        for (const k of allowedKeys) {
-          if (patch[k] !== undefined) allowedPatch[k] = patch[k];
+        if (patch.fullName !== undefined) allowedPatch.fullName = patch.fullName.trim().slice(0, 120) || 'Student';
+        if (patch.email !== undefined) allowedPatch.email = patch.email.trim().slice(0, 160);
+        if (patch.educationLevel !== undefined) allowedPatch.educationLevel = patch.educationLevel.trim().slice(0, 80);
+        if (patch.courseOrClass !== undefined) allowedPatch.courseOrClass = patch.courseOrClass.trim().slice(0, 120);
+        if (patch.institution !== undefined) allowedPatch.institution = patch.institution.trim().slice(0, 160);
+        if (patch.semesterOrYear !== undefined) allowedPatch.semesterOrYear = patch.semesterOrYear.trim().slice(0, 80);
+        if (patch.dailyStudyHours !== undefined) {
+          allowedPatch.dailyStudyHours = Math.min(16, Math.max(0.5, Number(patch.dailyStudyHours) || 3));
         }
+        if (patch.weeklyStudyGoalHours !== undefined) {
+          allowedPatch.weeklyStudyGoalHours = Math.min(112, Math.max(1, Number(patch.weeklyStudyGoalHours) || 21));
+        }
+        if (patch.subjectTargetPercent !== undefined) {
+          allowedPatch.subjectTargetPercent = Math.min(100, Math.max(1, Number(patch.subjectTargetPercent) || 80));
+        }
+        if (patch.preferredTimeSlot !== undefined) allowedPatch.preferredTimeSlot = patch.preferredTimeSlot;
+        if (patch.studyGoals !== undefined) allowedPatch.studyGoals = patch.studyGoals.trim().slice(0, 500);
+        if (patch.onboardingCompleted !== undefined) allowedPatch.onboardingCompleted = Boolean(patch.onboardingCompleted);
+
         await updateDoc(doc(db, path), allowedPatch);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, path);
@@ -424,6 +526,7 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
     async (payload: OnboardingPayload) => {
       if (!uid || !user) return;
       const path = `users/${uid}`;
+      const dailyHours = Math.min(16, Math.max(0.5, Number(payload.dailyStudyHours) || 3));
       try {
         const batch = writeBatch(db);
         batch.update(doc(db, path), {
@@ -432,7 +535,9 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
           courseOrClass: (payload.courseOrClass || '').trim().slice(0, 120),
           institution: (payload.institution || '').trim().slice(0, 160),
           semesterOrYear: (payload.semesterOrYear || '').trim().slice(0, 80),
-          dailyStudyHours: Math.min(16, Math.max(0.5, Number(payload.dailyStudyHours) || 3)),
+          dailyStudyHours: dailyHours,
+          weeklyStudyGoalHours: Math.min(112, Math.max(1, Math.round(dailyHours * 7))),
+          subjectTargetPercent: 80,
           preferredTimeSlot: payload.preferredTimeSlot || 'evening',
           studyGoals: (payload.studyGoals || '').trim().slice(0, 500),
           onboardingCompleted: true,
@@ -530,12 +635,16 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
       try {
         const batch = writeBatch(db);
         batch.delete(doc(db, path));
-        topics.filter((t) => t.subjectId === subjectId).forEach((t) => {
-          batch.delete(doc(db, `users/${uid}/topics/${t.id}`));
-        });
-        studySessions.filter((s) => s.subjectId === subjectId).forEach((s) => {
-          batch.delete(doc(db, `users/${uid}/studySessions/${s.id}`));
-        });
+        topics
+          .filter((t) => t.subjectId === subjectId)
+          .forEach((t) => {
+            batch.delete(doc(db, `users/${uid}/topics/${t.id}`));
+          });
+        studySessions
+          .filter((s) => s.subjectId === subjectId)
+          .forEach((s) => {
+            batch.delete(doc(db, `users/${uid}/studySessions/${s.id}`));
+          });
         await batch.commit();
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
@@ -556,7 +665,10 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         subjectId: data.subjectId,
         chapterName: (data.chapterName || 'Chapter 1').trim().slice(0, 120),
         title: data.title.trim().slice(0, 180),
-        subtopics: (data.subtopics || []).slice(0, 20).map((s) => s.trim().slice(0, 160)).filter(Boolean),
+        subtopics: (data.subtopics || [])
+          .slice(0, 20)
+          .map((s) => s.trim().slice(0, 160))
+          .filter(Boolean),
         estimatedMinutes: Math.min(600, Math.max(5, Number(data.estimatedMinutes) || 45)),
         priority: data.priority,
         difficulty: data.difficulty,
@@ -589,7 +701,10 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
           subjectId: topic.subjectId,
           chapterName: topic.chapterName.trim().slice(0, 120),
           title: topic.title.trim().slice(0, 180),
-          subtopics: (topic.subtopics || []).slice(0, 20).map((s) => s.trim().slice(0, 160)).filter(Boolean),
+          subtopics: (topic.subtopics || [])
+            .slice(0, 20)
+            .map((s) => s.trim().slice(0, 160))
+            .filter(Boolean),
           estimatedMinutes: Math.min(600, Math.max(5, Number(topic.estimatedMinutes) || 45)),
           priority: topic.priority,
           difficulty: topic.difficulty,
@@ -673,7 +788,8 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
           dueDate: task.dueDate.slice(0, 20),
           priority: task.priority,
           status: task.status,
-          completedAt: task.status === 'completed' ? task.completedAt || new Date().toISOString() : '',
+          completedAt:
+            task.status === 'completed' ? task.completedAt || new Date().toISOString() : '',
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -763,24 +879,32 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
   // Notes & PDF Library CRUD
   const createTextNote = useCallback(
     async (data: { title: string; subjectId?: string; content: string; tags?: string[] }) => {
-      if (!uid) return;
+      if (!uid) return undefined;
       const id = makeId('note');
       const path = `users/${uid}/notes/${id}`;
+      const record: NoteRecord = {
+        id,
+        userId: uid,
+        subjectId: (data.subjectId || '').slice(0, 128),
+        title: data.title.trim().slice(0, 180),
+        content: data.content.slice(0, 20000),
+        tags: (data.tags || []).slice(0, 15).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+        hasPdf: false,
+        fileName: '',
+        fileSize: 0,
+        pageCount: 0,
+        mimeType: '',
+        description: '',
+        storagePath: '',
+        storageMode: 'indexeddb',
+        uploadedAt: new Date().toISOString(),
+        lastOpenedAt: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
       try {
-        await setDoc(doc(db, path), {
-          id,
-          userId: uid,
-          subjectId: (data.subjectId || '').slice(0, 128),
-          title: data.title.trim().slice(0, 180),
-          content: data.content.slice(0, 20000),
-          tags: (data.tags || []).slice(0, 15).map((t) => t.trim().slice(0, 40)).filter(Boolean),
-          hasPdf: false,
-          fileName: '',
-          fileSize: 0,
-          pageCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        await setDoc(doc(db, path), record);
+        return record;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
       }
@@ -798,6 +922,7 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
           title: note.title.trim().slice(0, 180),
           content: note.content.slice(0, 20000),
           tags: (note.tags || []).slice(0, 15).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+          description: (note.description || '').trim().slice(0, 500),
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
@@ -807,30 +932,70 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
     [uid]
   );
 
-  const uploadPdfNote = useCallback(
-    async (file: File, subjectId?: string, title?: string, tags?: string[]) => {
-      if (!uid) throw new Error('Not authenticated');
-      const parsed = await validateAndParsePdf(file);
-      const id = makeId('note');
-      await savePdfBlob(uid, id, file);
-      const path = `users/${uid}/notes/${id}`;
+  const markNoteOpened = useCallback(
+    async (noteId: string) => {
+      if (!uid) return;
+      const path = `users/${uid}/notes/${noteId}`;
       try {
-        await setDoc(doc(db, path), {
-          id,
-          userId: uid,
-          subjectId: (subjectId || '').slice(0, 128),
-          title: (title?.trim() || file.name.replace(/\.pdf$/i, '')).slice(0, 180),
-          content: parsed.extractedText.slice(0, 20000),
-          tags: (tags || []).slice(0, 15).map((t) => t.trim().slice(0, 40)).filter(Boolean),
-          hasPdf: true,
-          fileName: file.name.slice(0, 240),
-          fileSize: file.size,
-          pageCount: parsed.pageCount,
-          createdAt: serverTimestamp(),
+        await updateDoc(doc(db, path), {
+          lastOpenedAt: new Date().toISOString(),
           updatedAt: serverTimestamp(),
         });
+      } catch {
+        // Non-blocking recency timestamp update
+      }
+    },
+    [uid]
+  );
+
+  const uploadPdfNote = useCallback(
+    async (file: File, options?: UploadPdfOptions): Promise<UploadPdfResult> => {
+      if (!uid) throw new Error('Please sign in to upload PDF notes.');
+      options?.onProgress?.(4);
+      const parsed = await validateAndParsePdf(file);
+      options?.onProgress?.(12);
+
+      const id = makeId('note');
+      const persistHandle = startPdfBinaryPersist(uid, id, file, (pct) => {
+        options?.onProgress?.(Math.min(92, Math.max(12, Math.round(12 + pct * 0.8))));
+      });
+      options?.registerCancel?.(persistHandle.cancel);
+
+      const persistResult = await persistHandle.promise;
+      options?.onProgress?.(95);
+
+      const nowIso = new Date().toISOString();
+      const noteRecord: NoteRecord = {
+        id,
+        userId: uid,
+        subjectId: (options?.subjectId || '').slice(0, 128),
+        title: (options?.title?.trim() || file.name.replace(/\.pdf$/i, '')).slice(0, 180),
+        content: parsed.extractedText.slice(0, 20000),
+        tags: (options?.tags || []).slice(0, 15).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+        hasPdf: true,
+        fileName: file.name.slice(0, 240),
+        fileSize: file.size,
+        pageCount: parsed.pageCount,
+        mimeType: file.type || 'application/pdf',
+        description: (options?.description || '').trim().slice(0, 500),
+        storagePath: persistResult.storagePath,
+        storageMode: persistResult.storageMode,
+        uploadedAt: nowIso,
+        lastOpenedAt: nowIso,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const path = `users/${uid}/notes/${id}`;
+      try {
+        await setDoc(doc(db, path), noteRecord);
+        options?.onProgress?.(100);
+        return {
+          note: noteRecord,
+          cloudFallbackWarning: persistResult.cloudError,
+        };
       } catch (err) {
-        await deletePdfBlob(uid, id).catch(() => {});
+        await deletePdfBinary(uid, noteRecord).catch(() => {});
         handleFirestoreError(err, OperationType.CREATE, path);
       }
     },
@@ -841,14 +1006,19 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
     async (noteId: string) => {
       if (!uid) return;
       const path = `users/${uid}/notes/${noteId}`;
+      const existingNote = notes.find((n) => n.id === noteId);
       try {
         await deleteDoc(doc(db, path));
-        await deletePdfBlob(uid, noteId).catch(() => {});
+        if (existingNote) {
+          await deletePdfBinary(uid, existingNote).catch(() => {});
+        } else {
+          await deletePdfBlob(uid, noteId).catch(() => {});
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, path);
       }
     },
-    [uid]
+    [uid, notes]
   );
 
   // Quizzes & Attempts
@@ -863,6 +1033,8 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
           userId: uid,
           subjectId: (data.subjectId || '').slice(0, 128),
           topicName: data.topicName.trim().slice(0, 140),
+          difficulty: data.difficulty || 'moderate',
+          tags: (data.tags || []).slice(0, 10).map((t) => t.trim().slice(0, 40)).filter(Boolean),
           question: data.question.trim().slice(0, 1000),
           options: data.options.slice(0, 4).map((o) => o.trim().slice(0, 300)),
           correctIndex: Math.min(3, Math.max(0, Number(data.correctIndex) || 0)),
@@ -872,6 +1044,29 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [uid]
+  );
+
+  const updateQuizQuestion = useCallback(
+    async (quiz: QuizRecord) => {
+      if (!uid) return;
+      const path = `users/${uid}/quizzes/${quiz.id}`;
+      try {
+        await updateDoc(doc(db, path), {
+          subjectId: (quiz.subjectId || '').slice(0, 128),
+          topicName: quiz.topicName.trim().slice(0, 140),
+          difficulty: quiz.difficulty || 'moderate',
+          tags: (quiz.tags || []).slice(0, 10).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+          question: quiz.question.trim().slice(0, 1000),
+          options: quiz.options.slice(0, 4).map((o) => o.trim().slice(0, 300)),
+          correctIndex: Math.min(3, Math.max(0, Number(quiz.correctIndex) || 0)),
+          explanation: (quiz.explanation || '').trim().slice(0, 1000),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
       }
     },
     [uid]
@@ -890,6 +1085,8 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
             userId: uid,
             subjectId: (data.subjectId || '').slice(0, 128),
             topicName: data.topicName.trim().slice(0, 140),
+            difficulty: data.difficulty || 'moderate',
+            tags: (data.tags || []).slice(0, 10).map((t) => t.trim().slice(0, 40)).filter(Boolean),
             question: data.question.trim().slice(0, 1000),
             options: data.options.slice(0, 4).map((o) => o.trim().slice(0, 300)),
             correctIndex: Math.min(3, Math.max(0, Number(data.correctIndex) || 0)),
@@ -933,6 +1130,220 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         correctCount: attempt.correctCount,
         scorePercent: attempt.scorePercent,
         durationSeconds: attempt.durationSeconds,
+        createdAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, path), record);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [uid]
+  );
+
+  // Mock Tests, Questions & Attempts
+  const addMockTest = useCallback(
+    async (data: Omit<MockTest, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => {
+      if (!uid) throw new Error('Not authenticated');
+      const id = makeId('mtest');
+      const path = `users/${uid}/mockTests/${id}`;
+      const record: MockTest = {
+        id,
+        userId: uid,
+        subjectId: (data.subjectId || '').slice(0, 128),
+        subjectName: (data.subjectName || '').trim().slice(0, 120),
+        title: data.title.trim().slice(0, 160),
+        instructions: (data.instructions || '').trim().slice(0, 2000),
+        durationMinutes: Math.min(360, Math.max(1, Number(data.durationMinutes) || 30)),
+        totalQuestions: Math.min(200, Math.max(1, Number(data.totalQuestions) || 10)),
+        marksPerCorrect: Math.min(100, Math.max(0.25, Number(data.marksPerCorrect) || 1)),
+        negativeMarks: Math.min(100, Math.max(0, Number(data.negativeMarks) || 0)),
+        totalMarks: Math.min(10000, Math.max(0.25, Number(data.totalMarks) || 10)),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, path), record);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [uid]
+  );
+
+  const updateMockTest = useCallback(
+    async (test: MockTest) => {
+      if (!uid) return;
+      const path = `users/${uid}/mockTests/${test.id}`;
+      try {
+        await updateDoc(doc(db, path), {
+          subjectId: (test.subjectId || '').slice(0, 128),
+          subjectName: (test.subjectName || '').trim().slice(0, 120),
+          title: test.title.trim().slice(0, 160),
+          instructions: (test.instructions || '').trim().slice(0, 2000),
+          durationMinutes: Math.min(360, Math.max(1, Number(test.durationMinutes) || 30)),
+          totalQuestions: Math.min(200, Math.max(1, Number(test.totalQuestions) || 10)),
+          marksPerCorrect: Math.min(100, Math.max(0.25, Number(test.marksPerCorrect) || 1)),
+          negativeMarks: Math.min(100, Math.max(0, Number(test.negativeMarks) || 0)),
+          totalMarks: Math.min(10000, Math.max(0.25, Number(test.totalMarks) || 10)),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [uid]
+  );
+
+  const deleteMockTest = useCallback(
+    async (testId: string) => {
+      if (!uid) return;
+      const path = `users/${uid}/mockTests/${testId}`;
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, path));
+        mockQuestions
+          .filter((q) => q.testId === testId)
+          .forEach((q) => {
+            batch.delete(doc(db, `users/${uid}/mockQuestions/${q.id}`));
+          });
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [uid, mockQuestions]
+  );
+
+  const addMockQuestion = useCallback(
+    async (data: Omit<MockQuestion, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => {
+      if (!uid) throw new Error('Not authenticated');
+      const id = makeId('mq');
+      const path = `users/${uid}/mockQuestions/${id}`;
+      const cleanOptions = data.options.slice(0, 6).map((o) => o.trim().slice(0, 300)).filter(Boolean);
+      const record: MockQuestion = {
+        id,
+        userId: uid,
+        testId: data.testId,
+        subjectId: (data.subjectId || '').slice(0, 128),
+        topicName: (data.topicName || 'General').trim().slice(0, 140),
+        difficulty: data.difficulty || 'moderate',
+        tags: (data.tags || []).slice(0, 10).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+        question: data.question.trim().slice(0, 1200),
+        options: cleanOptions,
+        correctIndex: Math.min(Math.max(0, cleanOptions.length - 1), Math.max(0, Number(data.correctIndex) || 0)),
+        explanation: (data.explanation || '').trim().slice(0, 1200),
+        orderIndex: Math.min(500, Math.max(0, Number(data.orderIndex) || 0)),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(doc(db, path), record);
+        return record;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, path);
+      }
+    },
+    [uid]
+  );
+
+  const addMockQuestionsBatch = useCallback(
+    async (items: Omit<MockQuestion, 'id' | 'userId' | 'createdAt' | 'updatedAt'>[]) => {
+      if (!uid || items.length === 0) return;
+      const path = `users/${uid}/mockQuestions`;
+      try {
+        const batch = writeBatch(db);
+        for (const data of items) {
+          const id = makeId('mq');
+          const cleanOptions = data.options.slice(0, 6).map((o) => o.trim().slice(0, 300)).filter(Boolean);
+          batch.set(doc(db, `${path}/${id}`), {
+            id,
+            userId: uid,
+            testId: data.testId,
+            subjectId: (data.subjectId || '').slice(0, 128),
+            topicName: (data.topicName || 'General').trim().slice(0, 140),
+            difficulty: data.difficulty || 'moderate',
+            tags: (data.tags || []).slice(0, 10).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+            question: data.question.trim().slice(0, 1200),
+            options: cleanOptions,
+            correctIndex: Math.min(Math.max(0, cleanOptions.length - 1), Math.max(0, Number(data.correctIndex) || 0)),
+            explanation: (data.explanation || '').trim().slice(0, 1200),
+            orderIndex: Math.min(500, Math.max(0, Number(data.orderIndex) || 0)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, path);
+      }
+    },
+    [uid]
+  );
+
+  const updateMockQuestion = useCallback(
+    async (question: MockQuestion) => {
+      if (!uid) return;
+      const path = `users/${uid}/mockQuestions/${question.id}`;
+      const cleanOptions = question.options.slice(0, 6).map((o) => o.trim().slice(0, 300)).filter(Boolean);
+      try {
+        await updateDoc(doc(db, path), {
+          subjectId: (question.subjectId || '').slice(0, 128),
+          topicName: (question.topicName || 'General').trim().slice(0, 140),
+          difficulty: question.difficulty || 'moderate',
+          tags: (question.tags || []).slice(0, 10).map((t) => t.trim().slice(0, 40)).filter(Boolean),
+          question: question.question.trim().slice(0, 1200),
+          options: cleanOptions,
+          correctIndex: Math.min(Math.max(0, cleanOptions.length - 1), Math.max(0, Number(question.correctIndex) || 0)),
+          explanation: (question.explanation || '').trim().slice(0, 1200),
+          orderIndex: Math.min(500, Math.max(0, Number(question.orderIndex) || 0)),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, path);
+      }
+    },
+    [uid]
+  );
+
+  const deleteMockQuestion = useCallback(
+    async (questionId: string) => {
+      if (!uid) return;
+      const path = `users/${uid}/mockQuestions/${questionId}`;
+      try {
+        await deleteDoc(doc(db, path));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, path);
+      }
+    },
+    [uid]
+  );
+
+  const recordMockAttempt = useCallback(
+    async (attempt: Omit<MockTestAttempt, 'id' | 'userId' | 'createdAt'>) => {
+      if (!uid) throw new Error('Not authenticated');
+      const id = makeId('matt');
+      const path = `users/${uid}/mockAttempts/${id}`;
+      const record: MockTestAttempt = {
+        id,
+        userId: uid,
+        testId: attempt.testId,
+        testTitle: attempt.testTitle.trim().slice(0, 160),
+        subjectId: (attempt.subjectId || '').slice(0, 128),
+        subjectName: (attempt.subjectName || '').trim().slice(0, 120),
+        totalQuestions: attempt.totalQuestions,
+        attemptedCount: attempt.attemptedCount,
+        correctCount: attempt.correctCount,
+        incorrectCount: attempt.incorrectCount,
+        unattemptedCount: attempt.unattemptedCount,
+        score: Number(attempt.score.toFixed(2)),
+        totalMarks: attempt.totalMarks,
+        percentage: Math.min(100, Math.max(-100, Number(attempt.percentage.toFixed(1)))),
+        accuracy: Math.min(100, Math.max(0, Number(attempt.accuracy.toFixed(1)))),
+        durationSeconds: Math.max(0, Math.round(attempt.durationSeconds)),
+        answers: attempt.answers.slice(0, 200),
         createdAt: serverTimestamp(),
       };
       try {
@@ -1292,12 +1703,262 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
     [uid]
   );
 
+  // Restore Backup JSON strictly under authenticated uid
+  const restoreBackupJson = useCallback(
+    async (backup: Record<string, unknown>): Promise<{ restoredCount: number }> => {
+      if (!uid) throw new Error('Not authenticated');
+      const commitWrites = async (
+        ops: Array<{ path: string; data: Record<string, unknown> }>
+      ) => {
+        for (let i = 0; i < ops.length; i += 350) {
+          const chunk = ops.slice(i, i + 350);
+          const batch = writeBatch(db);
+          for (const item of chunk) {
+            batch.set(doc(db, item.path), item.data);
+          }
+          await batch.commit();
+        }
+      };
+
+      const parentOps: Array<{ path: string; data: Record<string, unknown> }> = [];
+      const childOps: Array<{ path: string; data: Record<string, unknown> }> = [];
+      const subjectIdMap = new Map<string, string>();
+      const mockTestIdMap = new Map<string, string>();
+
+      const rawSubjects = Array.isArray(backup.subjects) ? backup.subjects.slice(0, 100) : [];
+      for (const raw of rawSubjects) {
+        if (!raw || typeof raw !== 'object') continue;
+        const s = raw as Record<string, unknown>;
+        if (typeof s.name !== 'string' || !s.name.trim()) continue;
+        const oldId = typeof s.id === 'string' ? s.id : '';
+        const id = sanitizeId(oldId, 'subj');
+        if (oldId) subjectIdMap.set(oldId, id);
+        parentOps.push({
+          path: `users/${uid}/subjects/${id}`,
+          data: {
+            id,
+            userId: uid,
+            name: s.name.trim().slice(0, 120),
+            code: typeof s.code === 'string' ? s.code.trim().toUpperCase().slice(0, 32) : '',
+            description: typeof s.description === 'string' ? s.description.trim().slice(0, 500) : '',
+            goal: typeof s.goal === 'string' ? s.goal.trim().slice(0, 240) : '',
+            colorToken: ['blue', 'slate', 'emerald', 'amber', 'rose', 'indigo', 'teal'].includes(String(s.colorToken))
+              ? String(s.colorToken)
+              : 'blue',
+            iconName: typeof s.iconName === 'string' ? s.iconName.slice(0, 40) : 'BookOpen',
+            priority: ['low', 'medium', 'high'].includes(String(s.priority)) ? String(s.priority) : 'medium',
+            examDate: typeof s.examDate === 'string' ? s.examDate.slice(0, 20) : '',
+            targetHours: Math.min(500, Math.max(1, Number(s.targetHours) || 20)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      const rawMockTests = Array.isArray(backup.mockTests) ? backup.mockTests.slice(0, 100) : [];
+      for (const raw of rawMockTests) {
+        if (!raw || typeof raw !== 'object') continue;
+        const m = raw as Record<string, unknown>;
+        if (typeof m.title !== 'string' || !m.title.trim()) continue;
+        const oldId = typeof m.id === 'string' ? m.id : '';
+        const id = sanitizeId(oldId, 'mtest');
+        if (oldId) mockTestIdMap.set(oldId, id);
+        parentOps.push({
+          path: `users/${uid}/mockTests/${id}`,
+          data: {
+            id,
+            userId: uid,
+            subjectId: typeof m.subjectId === 'string' ? (subjectIdMap.get(m.subjectId) || m.subjectId.slice(0, 128)) : '',
+            subjectName: typeof m.subjectName === 'string' ? m.subjectName.trim().slice(0, 120) : '',
+            title: m.title.trim().slice(0, 160),
+            instructions: typeof m.instructions === 'string' ? m.instructions.trim().slice(0, 2000) : '',
+            durationMinutes: Math.min(360, Math.max(1, Number(m.durationMinutes) || 30)),
+            totalQuestions: Math.min(200, Math.max(1, Number(m.totalQuestions) || 10)),
+            marksPerCorrect: Math.min(100, Math.max(0.25, Number(m.marksPerCorrect) || 1)),
+            negativeMarks: Math.min(100, Math.max(0, Number(m.negativeMarks) || 0)),
+            totalMarks: Math.min(10000, Math.max(0.25, Number(m.totalMarks) || 10)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      // Commit parents first so Firestore exists() rules succeed
+      await commitWrites(parentOps);
+
+      const rawTopics = Array.isArray(backup.topics) ? backup.topics.slice(0, 300) : [];
+      for (const raw of rawTopics) {
+        if (!raw || typeof raw !== 'object') continue;
+        const t = raw as Record<string, unknown>;
+        const mappedSubjectId = typeof t.subjectId === 'string' ? (subjectIdMap.get(t.subjectId) || t.subjectId) : '';
+        if (!mappedSubjectId || typeof t.title !== 'string' || !t.title.trim()) continue;
+        const id = sanitizeId(t.id, 'topic');
+        childOps.push({
+          path: `users/${uid}/topics/${id}`,
+          data: {
+            id,
+            userId: uid,
+            subjectId: mappedSubjectId,
+            chapterName: typeof t.chapterName === 'string' && t.chapterName.trim() ? t.chapterName.trim().slice(0, 120) : 'Chapter 1',
+            title: t.title.trim().slice(0, 180),
+            subtopics: Array.isArray(t.subtopics) ? t.subtopics.filter((x): x is string => typeof x === 'string').slice(0, 20) : [],
+            estimatedMinutes: Math.min(600, Math.max(5, Number(t.estimatedMinutes) || 45)),
+            priority: ['low', 'medium', 'high'].includes(String(t.priority)) ? String(t.priority) : 'medium',
+            difficulty: ['easy', 'moderate', 'hard'].includes(String(t.difficulty)) ? String(t.difficulty) : 'moderate',
+            targetDate: typeof t.targetDate === 'string' ? t.targetDate.slice(0, 20) : '',
+            status: t.status === 'completed' ? 'completed' : 'pending',
+            markedForRevision: Boolean(t.markedForRevision),
+            revisionStage: Math.min(10, Math.max(0, Number(t.revisionStage) || 0)),
+            nextRevisionDate: typeof t.nextRevisionDate === 'string' ? t.nextRevisionDate.slice(0, 20) : '',
+            lastRevisedAt: typeof t.lastRevisedAt === 'string' ? t.lastRevisedAt.slice(0, 40) : '',
+            completedAt: typeof t.completedAt === 'string' ? t.completedAt.slice(0, 40) : '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      const rawTasks = Array.isArray(backup.tasks) ? backup.tasks.slice(0, 300) : [];
+      for (const raw of rawTasks) {
+        if (!raw || typeof raw !== 'object') continue;
+        const t = raw as Record<string, unknown>;
+        if (typeof t.title !== 'string' || !t.title.trim()) continue;
+        const id = sanitizeId(t.id, 'task');
+        childOps.push({
+          path: `users/${uid}/tasks/${id}`,
+          data: {
+            id,
+            userId: uid,
+            subjectId: typeof t.subjectId === 'string' ? (subjectIdMap.get(t.subjectId) || t.subjectId.slice(0, 128)) : '',
+            title: t.title.trim().slice(0, 180),
+            description: typeof t.description === 'string' ? t.description.trim().slice(0, 1000) : '',
+            dueDate: typeof t.dueDate === 'string' && t.dueDate.length >= 4 ? t.dueDate.slice(0, 20) : new Date().toISOString().slice(0, 10),
+            priority: ['low', 'medium', 'high'].includes(String(t.priority)) ? String(t.priority) : 'medium',
+            status: ['pending', 'in_progress', 'completed'].includes(String(t.status)) ? String(t.status) : 'pending',
+            completedAt: typeof t.completedAt === 'string' ? t.completedAt.slice(0, 40) : '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      const rawQuizzes = Array.isArray(backup.quizzes) ? backup.quizzes.slice(0, 300) : [];
+      for (const raw of rawQuizzes) {
+        if (!raw || typeof raw !== 'object') continue;
+        const q = raw as Record<string, unknown>;
+        if (typeof q.question !== 'string' || !Array.isArray(q.options) || q.options.length < 4) continue;
+        const opts = q.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 300));
+        if (opts.some((o) => !o)) continue;
+        const id = sanitizeId(q.id, 'quiz');
+        childOps.push({
+          path: `users/${uid}/quizzes/${id}`,
+          data: {
+            id,
+            userId: uid,
+            subjectId: typeof q.subjectId === 'string' ? (subjectIdMap.get(q.subjectId) || q.subjectId.slice(0, 128)) : '',
+            topicName: typeof q.topicName === 'string' && q.topicName.trim() ? q.topicName.trim().slice(0, 140) : 'General',
+            difficulty: ['easy', 'moderate', 'hard'].includes(String(q.difficulty)) ? String(q.difficulty) : 'moderate',
+            tags: Array.isArray(q.tags) ? q.tags.filter((x): x is string => typeof x === 'string').slice(0, 10) : [],
+            question: q.question.trim().slice(0, 1000),
+            options: opts,
+            correctIndex: Math.min(3, Math.max(0, Number(q.correctIndex) || 0)),
+            explanation: typeof q.explanation === 'string' ? q.explanation.trim().slice(0, 1000) : '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      const rawFlashcards = Array.isArray(backup.flashcards) ? backup.flashcards.slice(0, 300) : [];
+      for (const raw of rawFlashcards) {
+        if (!raw || typeof raw !== 'object') continue;
+        const f = raw as Record<string, unknown>;
+        if (typeof f.front !== 'string' || typeof f.back !== 'string' || !f.front.trim() || !f.back.trim()) continue;
+        const id = sanitizeId(f.id, 'card');
+        childOps.push({
+          path: `users/${uid}/flashcards/${id}`,
+          data: {
+            id,
+            userId: uid,
+            subjectId: typeof f.subjectId === 'string' ? (subjectIdMap.get(f.subjectId) || f.subjectId.slice(0, 128)) : '',
+            front: f.front.trim().slice(0, 600),
+            back: f.back.trim().slice(0, 1200),
+            nextReviewDate: typeof f.nextReviewDate === 'string' && f.nextReviewDate.length >= 4 ? f.nextReviewDate.slice(0, 20) : new Date().toISOString().slice(0, 10),
+            confidence: ['hard', 'good', 'easy'].includes(String(f.confidence)) ? String(f.confidence) : 'good',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      const rawMockQuestions = Array.isArray(backup.mockQuestions) ? backup.mockQuestions.slice(0, 400) : [];
+      for (const raw of rawMockQuestions) {
+        if (!raw || typeof raw !== 'object') continue;
+        const mq = raw as Record<string, unknown>;
+        const mappedTestId = typeof mq.testId === 'string' ? (mockTestIdMap.get(mq.testId) || mq.testId) : '';
+        if (!mappedTestId || typeof mq.question !== 'string' || !Array.isArray(mq.options) || mq.options.length < 2) continue;
+        const opts = mq.options.slice(0, 6).map((o) => String(o || '').trim().slice(0, 300)).filter(Boolean);
+        if (opts.length < 2) continue;
+        const id = sanitizeId(mq.id, 'mq');
+        childOps.push({
+          path: `users/${uid}/mockQuestions/${id}`,
+          data: {
+            id,
+            userId: uid,
+            testId: mappedTestId,
+            subjectId: typeof mq.subjectId === 'string' ? (subjectIdMap.get(mq.subjectId) || mq.subjectId.slice(0, 128)) : '',
+            topicName: typeof mq.topicName === 'string' && mq.topicName.trim() ? mq.topicName.trim().slice(0, 140) : 'General',
+            difficulty: ['easy', 'moderate', 'hard'].includes(String(mq.difficulty)) ? String(mq.difficulty) : 'moderate',
+            tags: Array.isArray(mq.tags) ? mq.tags.filter((x): x is string => typeof x === 'string').slice(0, 10) : [],
+            question: mq.question.trim().slice(0, 1200),
+            options: opts,
+            correctIndex: Math.min(opts.length - 1, Math.max(0, Number(mq.correctIndex) || 0)),
+            explanation: typeof mq.explanation === 'string' ? mq.explanation.trim().slice(0, 1200) : '',
+            orderIndex: Math.min(500, Math.max(0, Number(mq.orderIndex) || 0)),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      const rawGrades = Array.isArray(backup.grades) ? backup.grades.slice(0, 200) : [];
+      for (const raw of rawGrades) {
+        if (!raw || typeof raw !== 'object') continue;
+        const g = raw as Record<string, unknown>;
+        if (typeof g.subjectName !== 'string' || typeof g.examTitle !== 'string') continue;
+        const id = sanitizeId(g.id, 'grd');
+        childOps.push({
+          path: `users/${uid}/grades/${id}`,
+          data: {
+            id,
+            userId: uid,
+            subjectId: typeof g.subjectId === 'string' ? (subjectIdMap.get(g.subjectId) || g.subjectId.slice(0, 128)) : '',
+            subjectName: g.subjectName.trim().slice(0, 120) || 'Subject',
+            examTitle: g.examTitle.trim().slice(0, 140) || 'Exam',
+            examDate: typeof g.examDate === 'string' && g.examDate.length >= 4 ? g.examDate.slice(0, 20) : new Date().toISOString().slice(0, 10),
+            marksObtained: Math.max(0, Number(g.marksObtained) || 0),
+            maxMarks: Math.max(1, Number(g.maxMarks) || 100),
+            gradeLabel: typeof g.gradeLabel === 'string' ? g.gradeLabel.slice(0, 16) : '',
+            notes: typeof g.notes === 'string' ? g.notes.slice(0, 400) : '',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+
+      await commitWrites(childOps);
+      return { restoredCount: parentOps.length + childOps.length };
+    },
+    [uid]
+  );
+
   return (
     <StudyPilotContext.Provider
       value={{
         user,
         profile,
         authReady,
+        profileReady,
         dataLoading,
         aiAvailable,
         sidebarCollapsed,
@@ -1319,6 +1980,9 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         notes,
         quizzes,
         quizAttempts,
+        mockTests,
+        mockQuestions,
+        mockAttempts,
         flashcards,
         attendance,
         grades,
@@ -1339,12 +2003,22 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         deleteEvent,
         createTextNote,
         updateNote,
+        markNoteOpened,
         uploadPdfNote,
         deleteNote,
         addQuizQuestion,
+        updateQuizQuestion,
         addQuizQuestionsBatch,
         deleteQuizQuestion,
         recordQuizAttempt,
+        addMockTest,
+        updateMockTest,
+        deleteMockTest,
+        addMockQuestion,
+        addMockQuestionsBatch,
+        updateMockQuestion,
+        deleteMockQuestion,
+        recordMockAttempt,
         addFlashcard,
         updateFlashcard,
         deleteFlashcard,
@@ -1361,6 +2035,7 @@ export function StudyPilotProvider({ children }: { children: React.ReactNode }) 
         updateStudySession,
         toggleStudySessionComplete,
         deleteStudySession,
+        restoreBackupJson,
       }}
     >
       {children}

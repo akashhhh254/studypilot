@@ -20,7 +20,7 @@ const EDUCATION_LEVELS = [
 ];
 
 export function OnboardingPage() {
-  const { user, profile, authReady, completeOnboarding, addToast } = useStudyPilot();
+  const { user, profile, authReady, profileReady, completeOnboarding, addToast } = useStudyPilot();
   const navigate = useNavigate();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -41,7 +41,7 @@ export function OnboardingPage() {
     return <Navigate to="/login" replace />;
   }
 
-  if (authReady && profile?.onboardingCompleted) {
+  if (authReady && profileReady && profile?.onboardingCompleted) {
     return <Navigate to="/dashboard" replace />;
   }
 

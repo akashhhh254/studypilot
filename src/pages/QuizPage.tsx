@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   HelpCircle,
+  Pencil,
   Play,
   Plus,
   Sparkles,
@@ -18,7 +19,7 @@ import {
 } from '../components/ui/Primitives';
 import { useStudyPilot } from '../context/StudyPilotContext';
 import { requestGeneratedQuiz } from '../services/aiService';
-import type { QuizRecord } from '../types/models';
+import type { DifficultyLevel, QuizRecord } from '../types/models';
 
 export function QuizPage() {
   const {
@@ -27,6 +28,7 @@ export function QuizPage() {
     quizAttempts,
     aiAvailable,
     addQuizQuestion,
+    updateQuizQuestion,
     addQuizQuestionsBatch,
     deleteQuizQuestion,
     recordQuizAttempt,
@@ -34,12 +36,19 @@ export function QuizPage() {
   } = useStudyPilot();
 
   const [subjectFilter, setSubjectFilter] = useState('all');
-  const [createOpen, setCreateOpen] = useState(false);
+  const [difficultyFilter, setDifficultyFilter] = useState<'all' | DifficultyLevel>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [practiceSize, setPracticeSize] = useState(15);
+
+  const [questionModalOpen, setQuestionModalOpen] = useState(false);
+  const [editingQuiz, setEditingQuiz] = useState<QuizRecord | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
 
-  // Create MCQ form
+  // Add/Edit MCQ form
   const [qSubjectId, setQSubjectId] = useState('');
   const [qTopic, setQTopic] = useState('');
+  const [qDifficulty, setQDifficulty] = useState<DifficultyLevel>('moderate');
+  const [qTagsInput, setQTagsInput] = useState('');
   const [qPrompt, setQPrompt] = useState('');
   const [opt0, setOpt0] = useState('');
   const [opt1, setOpt1] = useState('');
@@ -69,33 +78,95 @@ export function QuizPage() {
   const subjectMap = useMemo(() => new Map(subjects.map((s) => [s.id, s])), [subjects]);
 
   const filteredQuizzes = useMemo(() => {
-    if (subjectFilter === 'all') return quizzes;
-    return quizzes.filter((q) => q.subjectId === subjectFilter);
-  }, [quizzes, subjectFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    return quizzes.filter((item) => {
+      if (subjectFilter !== 'all' && item.subjectId !== subjectFilter) return false;
+      if (difficultyFilter !== 'all' && (item.difficulty || 'moderate') !== difficultyFilter) {
+        return false;
+      }
+      if (
+        q &&
+        !item.question.toLowerCase().includes(q) &&
+        !item.topicName.toLowerCase().includes(q) &&
+        !(item.tags || []).some((t) => t.toLowerCase().includes(q))
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [quizzes, subjectFilter, difficultyFilter, searchQuery]);
 
-  const handleAddQuestion = async (e: React.FormEvent) => {
+  const openAddModal = () => {
+    setEditingQuiz(null);
+    setQSubjectId(subjectFilter !== 'all' ? subjectFilter : subjects[0]?.id || '');
+    setQTopic('');
+    setQDifficulty('moderate');
+    setQTagsInput('');
+    setQPrompt('');
+    setOpt0('');
+    setOpt1('');
+    setOpt2('');
+    setOpt3('');
+    setCorrectIndex(0);
+    setExplanation('');
+    setQuestionModalOpen(true);
+  };
+
+  const openEditModal = (item: QuizRecord) => {
+    setEditingQuiz(item);
+    setQSubjectId(item.subjectId || '');
+    setQTopic(item.topicName);
+    setQDifficulty(item.difficulty || 'moderate');
+    setQTagsInput((item.tags || []).join(', '));
+    setQPrompt(item.question);
+    setOpt0(item.options[0] || '');
+    setOpt1(item.options[1] || '');
+    setOpt2(item.options[2] || '');
+    setOpt3(item.options[3] || '');
+    setCorrectIndex(item.correctIndex);
+    setExplanation(item.explanation || '');
+    setQuestionModalOpen(true);
+  };
+
+  const handleSaveQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
     const options = [opt0.trim(), opt1.trim(), opt2.trim(), opt3.trim()];
     if (!qTopic.trim() || !qPrompt.trim() || options.some((o) => !o)) {
       addToast({ type: 'error', title: 'Fill out topic, question, and all 4 options.' });
       return;
     }
-    await addQuizQuestion({
-      subjectId: qSubjectId,
-      topicName: qTopic,
-      question: qPrompt,
-      options,
-      correctIndex,
-      explanation,
-    });
-    addToast({ type: 'success', title: 'Question added to quiz bank' });
-    setCreateOpen(false);
-    setQPrompt('');
-    setOpt0('');
-    setOpt1('');
-    setOpt2('');
-    setOpt3('');
-    setExplanation('');
+    const tags = qTagsInput
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    if (editingQuiz) {
+      await updateQuizQuestion({
+        ...editingQuiz,
+        subjectId: qSubjectId,
+        topicName: qTopic,
+        difficulty: qDifficulty,
+        tags,
+        question: qPrompt,
+        options,
+        correctIndex,
+        explanation,
+      });
+      addToast({ type: 'success', title: 'Question updated in Question Bank' });
+    } else {
+      await addQuizQuestion({
+        subjectId: qSubjectId,
+        topicName: qTopic,
+        difficulty: qDifficulty,
+        tags,
+        question: qPrompt,
+        options,
+        correctIndex,
+        explanation,
+      });
+      addToast({ type: 'success', title: 'Question added to Question Bank' });
+    }
+    setQuestionModalOpen(false);
   };
 
   const handleGenerateAiQuiz = async (e: React.FormEvent) => {
@@ -113,6 +184,8 @@ export function QuizPage() {
         generated.map((item) => ({
           subjectId: aiSubjectId,
           topicName: aiTopic,
+          difficulty: 'moderate',
+          tags: ['ai-generated'],
           question: item.question,
           options: item.options.slice(0, 4),
           correctIndex: item.correctIndex,
@@ -135,11 +208,14 @@ export function QuizPage() {
 
   const startPractice = () => {
     if (filteredQuizzes.length === 0) return;
-    setActiveQuiz(filteredQuizzes.slice(0, 15));
+    const subset = filteredQuizzes.slice(0, practiceSize);
+    setActiveQuiz(subset);
     setQuizSubjectId(subjectFilter === 'all' ? '' : subjectFilter);
     setQuizTopicLabel(
       subjectFilter === 'all'
-        ? 'Mixed Topics Practice'
+        ? searchQuery.trim()
+          ? `Custom Practice (${searchQuery.trim()})`
+          : 'Custom Question Bank Practice'
         : subjectMap.get(subjectFilter)?.name || 'Subject Practice'
     );
     setAnswers({});
@@ -178,8 +254,8 @@ export function QuizPage() {
 
   return (
     <AppShell
-      title="Quizzes & Practice"
-      subtitle="Build multiple-choice question banks, run timed practice sets, and review performance."
+      title="Question Bank & Practice Quizzes"
+      subtitle="Organize MCQs by subject, topic, difficulty, and tags — edit anytime or launch custom practice tests."
       actions={
         <>
           {aiAvailable && (
@@ -188,13 +264,13 @@ export function QuizPage() {
               AI Generate MCQs
             </Button>
           )}
-          <Button variant="secondary" onClick={() => setCreateOpen(true)}>
+          <Button variant="secondary" onClick={openAddModal}>
             <Plus className="h-4 w-4" />
             Add Question
           </Button>
           <Button onClick={startPractice} disabled={filteredQuizzes.length === 0}>
             <Play className="h-4 w-4" />
-            Start Practice ({filteredQuizzes.length})
+            Practice ({Math.min(practiceSize, filteredQuizzes.length)})
           </Button>
         </>
       }
@@ -219,7 +295,8 @@ export function QuizPage() {
             return (
               <div key={q.id} className="rounded-xl border border-neutral-200 bg-white p-5">
                 <p className="text-xs font-medium text-neutral-500">
-                  Question {idx + 1} · {q.topicName}
+                  Question {idx + 1} · {q.topicName} ·{' '}
+                  <span className="capitalize">{q.difficulty || 'moderate'}</span>
                 </p>
                 <p className="mt-1.5 text-sm font-semibold text-neutral-950">{q.question}</p>
 
@@ -266,45 +343,70 @@ export function QuizPage() {
 
           {!submittedResult ? (
             <div className="flex justify-end">
-              <Button onClick={submitPractice}>Submit & Score Quiz</Button>
+              <Button onClick={submitPractice}>Submit &amp; Score Quiz</Button>
             </div>
           ) : (
             <div className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white p-5">
               <p className="text-sm font-semibold text-neutral-950">
                 Score: {submittedResult.correct}/{submittedResult.total} ({submittedResult.percent}%)
               </p>
-              <Button onClick={() => setActiveQuiz(null)}>Back to Quiz Bank</Button>
+              <Button onClick={() => setActiveQuiz(null)}>Back to Question Bank</Button>
             </div>
           )}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-8">
-            <div className="flex items-center justify-between rounded-xl border border-neutral-200 bg-white p-4">
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-neutral-200 bg-white p-4 sm:grid-cols-4">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search question, topic, tag..."
+                className={INPUT_CLASS}
+              />
               <select
                 value={subjectFilter}
                 onChange={(e) => setSubjectFilter(e.target.value)}
-                className="rounded-lg border border-neutral-200 bg-white px-3 py-1.5 text-xs font-medium text-neutral-800"
+                className={INPUT_CLASS}
               >
-                <option value="all">All Subjects ({quizzes.length} questions)</option>
+                <option value="all">All Subjects ({quizzes.length})</option>
                 {subjects.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
                   </option>
                 ))}
               </select>
-              <span className="text-xs text-neutral-500 tabular-nums">
-                {filteredQuizzes.length} questions ready
-              </span>
+              <select
+                value={difficultyFilter}
+                onChange={(e) => setDifficultyFilter(e.target.value as 'all' | DifficultyLevel)}
+                className={INPUT_CLASS}
+              >
+                <option value="all">All Difficulties</option>
+                <option value="easy">Easy</option>
+                <option value="moderate">Moderate</option>
+                <option value="hard">Hard</option>
+              </select>
+              <select
+                value={practiceSize}
+                onChange={(e) => setPracticeSize(Number(e.target.value))}
+                className={INPUT_CLASS}
+                aria-label="Practice set size"
+              >
+                <option value={5}>Practice 5 Qs</option>
+                <option value={10}>Practice 10 Qs</option>
+                <option value={15}>Practice 15 Qs</option>
+                <option value={30}>Practice 30 Qs</option>
+              </select>
             </div>
 
             {filteredQuizzes.length === 0 ? (
               <EmptyState
                 icon={<HelpCircle className="h-5 w-5" />}
-                title="No practice questions yet"
-                description="Add your own 4-option MCQs for upcoming exams or generate topic questions."
+                title="No matching questions in bank"
+                description="Add 4-option MCQs with topic tags and difficulty levels for custom practice tests."
                 action={
-                  <Button onClick={() => setCreateOpen(true)}>
+                  <Button onClick={openAddModal}>
                     <Plus className="h-4 w-4" />
                     Create First Question
                   </Button>
@@ -316,24 +418,36 @@ export function QuizPage() {
                   const subj = q.subjectId ? subjectMap.get(q.subjectId) : undefined;
                   return (
                     <div key={q.id} className="flex items-start justify-between gap-3 p-4">
-                      <div>
+                      <div className="min-w-0">
                         <p className="text-xs text-neutral-500">
                           {subj ? `${subj.name} · ` : ''}
-                          {q.topicName}
+                          {q.topicName} ·{' '}
+                          <span className="capitalize">{q.difficulty || 'moderate'}</span>
+                          {(q.tags || []).length > 0 ? ` · ${(q.tags || []).join(', ')}` : ''}
                         </p>
                         <p className="mt-1 text-sm font-medium text-neutral-950">{q.question}</p>
                         <p className="mt-1 text-xs text-emerald-700">
                           Answer: {q.options[q.correctIndex]}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => deleteQuizQuestion(q.id)}
-                        aria-label="Delete question"
-                        className="rounded-md p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-rose-600 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(q)}
+                          aria-label="Edit question"
+                          className="rounded-md p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteQuizQuestion(q.id)}
+                          aria-label="Delete question"
+                          className="rounded-md p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -380,8 +494,12 @@ export function QuizPage() {
         </div>
       )}
 
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Add Practice Question">
-        <form onSubmit={handleAddQuestion} className="space-y-3.5">
+      <Modal
+        open={questionModalOpen}
+        onClose={() => setQuestionModalOpen(false)}
+        title={editingQuiz ? 'Edit Question Bank Item' : 'Add Practice Question'}
+      >
+        <form onSubmit={handleSaveQuestion} className="space-y-3.5">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label className={LABEL_CLASS}>Subject</label>
@@ -406,6 +524,28 @@ export function QuizPage() {
                 value={qTopic}
                 onChange={(e) => setQTopic(e.target.value)}
                 placeholder="e.g., Process Synchronization"
+                className={INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Difficulty</label>
+              <select
+                value={qDifficulty}
+                onChange={(e) => setQDifficulty(e.target.value as DifficultyLevel)}
+                className={INPUT_CLASS}
+              >
+                <option value="easy">Easy</option>
+                <option value="moderate">Moderate</option>
+                <option value="hard">Hard</option>
+              </select>
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Tags (comma-separated)</label>
+              <input
+                type="text"
+                value={qTagsInput}
+                onChange={(e) => setQTagsInput(e.target.value)}
+                placeholder="deadlocks, exam-key"
                 className={INPUT_CLASS}
               />
             </div>
@@ -466,10 +606,10 @@ export function QuizPage() {
           </div>
 
           <div className="flex justify-end gap-2.5 pt-2">
-            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
+            <Button type="button" variant="secondary" onClick={() => setQuestionModalOpen(false)}>
               Cancel
             </Button>
-            <Button type="submit">Add Question</Button>
+            <Button type="submit">{editingQuiz ? 'Save Question' : 'Add Question'}</Button>
           </div>
         </form>
       </Modal>

@@ -13,7 +13,7 @@ import { AppShell } from '../components/layout/AppShell';
 import { Button, EmptyState, Modal } from '../components/ui/Primitives';
 import { useStudyPilot } from '../context/StudyPilotContext';
 import { requestStudyStrategy } from '../services/aiService';
-import { addDays, formatLocalDate } from '../utils/date';
+import { addDays, daysBetween, formatLocalDate, formatReadableDate } from '../utils/date';
 
 export function AnalyticsPage() {
   const {
@@ -22,6 +22,7 @@ export function AnalyticsPage() {
     tasks,
     studySessions,
     quizAttempts,
+    mockAttempts,
     attendance,
     grades,
     aiAvailable,
@@ -53,12 +54,14 @@ export function AnalyticsPage() {
     return Math.round((done / tasks.length) * 100);
   }, [tasks]);
 
-  const quizAvgPct = useMemo(() => {
-    if (quizAttempts.length === 0) return 0;
-    return Math.round(
-      quizAttempts.reduce((acc, a) => acc + a.scorePercent, 0) / quizAttempts.length
-    );
-  }, [quizAttempts]);
+  const testAvgPct = useMemo(() => {
+    const scores = [
+      ...quizAttempts.map((a) => a.scorePercent),
+      ...mockAttempts.map((m) => Math.max(0, m.percentage)),
+    ];
+    if (scores.length === 0) return 0;
+    return Math.round(scores.reduce((acc, s) => acc + s, 0) / scores.length);
+  }, [quizAttempts, mockAttempts]);
 
   const attendancePct = useMemo(() => {
     if (attendance.length === 0) return null;
@@ -73,6 +76,21 @@ export function AnalyticsPage() {
   const revisedAtLeastOnce = useMemo(
     () => topics.filter((t) => t.markedForRevision && t.revisionStage > 0).length,
     [topics]
+  );
+  const revisionPct =
+    revisionCount > 0 ? Math.round((revisedAtLeastOnce / revisionCount) * 100) : syllabusPct;
+
+  const examPrepScore = useMemo(() => {
+    if (topics.length === 0 && quizAttempts.length === 0 && mockAttempts.length === 0) return 0;
+    return Math.round(syllabusPct * 0.5 + testAvgPct * 0.3 + revisionPct * 0.2);
+  }, [topics.length, quizAttempts.length, mockAttempts.length, syllabusPct, testAvgPct, revisionPct]);
+
+  const upcomingExams = useMemo(
+    () =>
+      subjects
+        .filter((s) => s.examDate && s.examDate >= today)
+        .sort((a, b) => (a.examDate || '').localeCompare(b.examDate || '')),
+    [subjects, today]
   );
 
   const weeklyHoursData = useMemo(() => {
@@ -110,7 +128,7 @@ export function AnalyticsPage() {
         `Syllabus completion: ${syllabusPct}% (${topics.filter((t) => t.status === 'completed').length}/${topics.length} topics)`,
         `Total logged study hours: ${totalHoursAllTime}h`,
         `Assignments completion: ${assignmentCompletionPct}% (${tasks.filter((t) => t.status !== 'completed').length} pending)`,
-        `Average quiz score: ${quizAvgPct}% (${quizAttempts.length} attempts)`,
+        `Average Quiz & Mock Test score: ${testAvgPct}% (${quizAttempts.length} quizzes, ${mockAttempts.length} mocks)`,
         `Attendance: ${attendancePct !== null ? `${attendancePct}%` : 'No logs'}`,
         `Recorded exam grades: ${grades.length}`,
       ].join('\n');
@@ -128,7 +146,7 @@ export function AnalyticsPage() {
   return (
     <AppShell
       title="Analytics & Academic Reports"
-      subtitle="Live performance metrics computed from your study sessions, syllabus, quizzes, assignments, and attendance."
+      subtitle="Live performance metrics computed from your study sessions, syllabus, mock tests, quizzes, assignments, and attendance."
       actions={
         <>
           {aiAvailable && (
@@ -144,7 +162,7 @@ export function AnalyticsPage() {
         </>
       }
     >
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
         <div className="rounded-xl border border-neutral-200 bg-white p-5">
           <p className="text-xs text-neutral-500">Total Study Hours</p>
           <p className="mt-1 font-display text-2xl font-bold tabular-nums text-neutral-950">
@@ -164,13 +182,19 @@ export function AnalyticsPage() {
           </p>
         </div>
         <div className="rounded-xl border border-neutral-200 bg-white p-5">
-          <p className="text-xs text-neutral-500">Quiz Average</p>
+          <p className="text-xs text-neutral-500">Test Avg (Quiz + Mock)</p>
           <p className="mt-1 font-display text-2xl font-bold tabular-nums text-blue-700">
-            {quizAvgPct}%
+            {testAvgPct}%
           </p>
         </div>
         <div className="rounded-xl border border-neutral-200 bg-white p-5">
-          <p className="text-xs text-neutral-500">Attendance & Revision</p>
+          <p className="text-xs text-neutral-500">Prep Tracker</p>
+          <p className="mt-1 font-display text-2xl font-bold tabular-nums text-emerald-700">
+            {examPrepScore}%
+          </p>
+        </div>
+        <div className="rounded-xl border border-neutral-200 bg-white p-5">
+          <p className="text-xs text-neutral-500">Attendance &amp; Revision</p>
           <p className="mt-1 font-display text-2xl font-bold tabular-nums text-neutral-950">
             {attendancePct !== null ? `${attendancePct}%` : '—'}
           </p>
@@ -225,6 +249,53 @@ export function AnalyticsPage() {
           )}
         </section>
       </div>
+
+      {/* Exam Readiness Breakdown */}
+      <section className="mt-6 rounded-xl border border-neutral-200 bg-white p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 pb-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-neutral-950">
+              Exam Readiness &amp; Subject Preparation Breakdown
+            </h2>
+            <p className="text-xs text-neutral-500">
+              Computed from syllabus completion, mock/quiz scores, and exam dates (preparation
+              metric only, not an exam outcome guarantee).
+            </p>
+          </div>
+        </div>
+
+        {upcomingExams.length === 0 ? (
+          <p className="py-6 text-center text-xs text-neutral-500">
+            Add target exam dates to your subjects in My Subjects to track per-exam readiness and
+            countdowns.
+          </p>
+        ) : (
+          <div className="mt-3 divide-y divide-neutral-100">
+            {upcomingExams.map((subj) => {
+              const subTopics = topics.filter((t) => t.subjectId === subj.id);
+              const done = subTopics.filter((t) => t.status === 'completed').length;
+              const pct = subTopics.length > 0 ? Math.round((done / subTopics.length) * 100) : 0;
+              const dLeft = subj.examDate ? daysBetween(today, subj.examDate) : 0;
+              return (
+                <div key={subj.id} className="flex flex-wrap items-center justify-between gap-4 py-3 text-xs">
+                  <div>
+                    <p className="text-sm font-semibold text-neutral-950">{subj.name}</p>
+                    <p className="text-neutral-500">
+                      Exam date: {formatReadableDate(subj.examDate)} ({dLeft}d remaining)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-4 tabular-nums">
+                    <span className="text-neutral-600">
+                      {done}/{subTopics.length} topics done
+                    </span>
+                    <span className="font-mono font-semibold text-blue-700">{pct}% ready</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       <Modal
         open={Boolean(strategyModal)}

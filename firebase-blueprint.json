@@ -15,6 +15,8 @@
         "dailyStudyHours": { "type": "number" },
         "preferredTimeSlot": { "type": "string", "enum": ["morning", "afternoon", "evening", "flexible"] },
         "studyGoals": { "type": "string", "maxLength": 500 },
+        "weeklyStudyGoalHours": { "type": "number" },
+        "subjectTargetPercent": { "type": "number" },
         "onboardingCompleted": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -122,6 +124,12 @@
         "fileName": { "type": "string", "maxLength": 240 },
         "fileSize": { "type": "number" },
         "pageCount": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 500 },
+        "storagePath": { "type": "string", "maxLength": 360 },
+        "storageMode": { "type": "string", "enum": ["indexeddb", "firebase-storage"] },
+        "uploadedAt": { "type": "string", "maxLength": 40 },
+        "lastOpenedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -129,13 +137,15 @@
     },
     "QuizRecord": {
       "title": "QuizRecord",
-      "description": "Student quiz question or quiz bank set.",
+      "description": "Student quiz / question bank MCQ.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subjectId": { "type": "string", "maxLength": 128 },
         "topicName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "difficulty": { "type": "string", "enum": ["easy", "moderate", "hard"] },
+        "tags": { "type": "array" },
         "question": { "type": "string", "minLength": 1, "maxLength": 1000 },
         "options": { "type": "array" },
         "correctIndex": { "type": "number" },
@@ -257,6 +267,75 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "title", "date", "startTime", "durationMinutes", "sessionType", "status", "isManual", "createdAt", "updatedAt"]
+    },
+    "MockTest": {
+      "title": "MockTest",
+      "description": "Student-created timed mock examination configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "instructions": { "type": "string", "maxLength": 2000 },
+        "durationMinutes": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "marksPerCorrect": { "type": "number" },
+        "negativeMarks": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "durationMinutes", "totalQuestions", "marksPerCorrect", "negativeMarks", "totalMarks", "createdAt", "updatedAt"]
+    },
+    "MockQuestion": {
+      "title": "MockQuestion",
+      "description": "MCQ item belonging to a MockTest.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "topicName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "difficulty": { "type": "string", "enum": ["easy", "moderate", "hard"] },
+        "tags": { "type": "array" },
+        "question": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "options": { "type": "array" },
+        "correctIndex": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 1200 },
+        "orderIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "testId", "topicName", "difficulty", "question", "options", "correctIndex", "orderIndex", "createdAt", "updatedAt"]
+    },
+    "MockTestAttempt": {
+      "title": "MockTestAttempt",
+      "description": "Completed mock examination score, breakdown, and answer review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": "string", "maxLength": 120 },
+        "totalQuestions": { "type": "number" },
+        "attemptedCount": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "unattemptedCount": { "type": "number" },
+        "score": { "type": "number" },
+        "totalMarks": { "type": "number" },
+        "percentage": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "durationSeconds": { "type": "number" },
+        "answers": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "testId", "testTitle", "totalQuestions", "attemptedCount", "correctCount", "incorrectCount", "unattemptedCount", "score", "totalMarks", "percentage", "accuracy", "durationSeconds", "answers", "createdAt"]
     }
   },
   "firestore": {
@@ -311,6 +390,18 @@
     "/users/{userId}/studySessions/{sessionId}": {
       "schema": { "$ref": "#/entities/StudySession" },
       "description": "Per-user study planner and focus sessions."
+    },
+    "/users/{userId}/mockTests/{testId}": {
+      "schema": { "$ref": "#/entities/MockTest" },
+      "description": "Per-user mock test configurations."
+    },
+    "/users/{userId}/mockQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/MockQuestion" },
+      "description": "Per-user mock test questions."
+    },
+    "/users/{userId}/mockAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/MockTestAttempt" },
+      "description": "Per-user completed mock test attempts and detailed question reviews."
     }
   }
 }

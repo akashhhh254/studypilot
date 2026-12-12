@@ -27,8 +27,9 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'onboardingCompleted', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'uid', 'fullName', 'email', 'educationLevel', 'courseOrClass',
-          'institution', 'semesterOrYear', 'dailyStudyHours', 'preferredTimeSlot',
-          'studyGoals', 'onboardingCompleted', 'createdAt', 'updatedAt'
+          'institution', 'semesterOrYear', 'dailyStudyHours', 'weeklyStudyGoalHours',
+          'subjectTargetPercent', 'preferredTimeSlot', 'studyGoals',
+          'onboardingCompleted', 'createdAt', 'updatedAt'
         ])
         && data.uid == userId
         && isValidId(data.uid)
@@ -39,6 +40,8 @@ service cloud.firestore {
         && isOptionalString(data, 'institution', 160)
         && isOptionalString(data, 'semesterOrYear', 80)
         && (!('dailyStudyHours' in data) || (data.dailyStudyHours is number && data.dailyStudyHours >= 0.5 && data.dailyStudyHours <= 16))
+        && (!('weeklyStudyGoalHours' in data) || (data.weeklyStudyGoalHours is number && data.weeklyStudyGoalHours >= 1 && data.weeklyStudyGoalHours <= 112))
+        && (!('subjectTargetPercent' in data) || (data.subjectTargetPercent is number && data.subjectTargetPercent >= 1 && data.subjectTargetPercent <= 100))
         && (!('preferredTimeSlot' in data) || data.preferredTimeSlot in ['morning', 'afternoon', 'evening', 'flexible'])
         && isOptionalString(data, 'studyGoals', 500)
         && data.onboardingCompleted is bool
@@ -145,7 +148,9 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'userId', 'title', 'content', 'hasPdf', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'userId', 'subjectId', 'title', 'content', 'tags',
-          'hasPdf', 'fileName', 'fileSize', 'pageCount', 'createdAt', 'updatedAt'
+          'hasPdf', 'fileName', 'fileSize', 'pageCount', 'mimeType',
+          'description', 'storagePath', 'storageMode', 'uploadedAt',
+          'lastOpenedAt', 'createdAt', 'updatedAt'
         ])
         && data.id == noteId
         && data.userId == userId
@@ -160,6 +165,12 @@ service cloud.firestore {
         && isOptionalString(data, 'fileName', 240)
         && (!('fileSize' in data) || (data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 52428800))
         && (!('pageCount' in data) || (data.pageCount is number && data.pageCount >= 0 && data.pageCount <= 5000))
+        && isOptionalString(data, 'mimeType', 100)
+        && isOptionalString(data, 'description', 500)
+        && isOptionalString(data, 'storagePath', 360)
+        && (!('storageMode' in data) || data.storageMode in ['indexeddb', 'firebase-storage'])
+        && isOptionalString(data, 'uploadedAt', 40)
+        && isOptionalString(data, 'lastOpenedAt', 40)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -167,13 +178,18 @@ service cloud.firestore {
     function isValidQuiz(data, userId, quizId) {
       return data.keys().hasAll(['id', 'userId', 'topicName', 'question', 'options', 'correctIndex', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
-          'id', 'userId', 'subjectId', 'topicName', 'question', 'options',
-          'correctIndex', 'explanation', 'createdAt', 'updatedAt'
+          'id', 'userId', 'subjectId', 'topicName', 'difficulty', 'tags',
+          'question', 'options', 'correctIndex', 'explanation', 'createdAt', 'updatedAt'
         ])
         && data.id == quizId
         && data.userId == userId
         && isOptionalString(data, 'subjectId', 128)
         && isValidString(data.topicName, 1, 140)
+        && (!('difficulty' in data) || data.difficulty in ['easy', 'moderate', 'hard'])
+        && (!('tags' in data) || (
+          data.tags is list && data.tags.size() <= 10
+          && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40))
+        ))
         && isValidString(data.question, 1, 1000)
         && data.options is list && data.options.size() == 4
         && isValidString(data.options[0], 1, 300)
@@ -300,6 +316,95 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMockTest(data, userId, testId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'durationMinutes', 'totalQuestions',
+          'marksPerCorrect', 'negativeMarks', 'totalMarks', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'subjectId', 'subjectName', 'title', 'instructions',
+          'durationMinutes', 'totalQuestions', 'marksPerCorrect', 'negativeMarks',
+          'totalMarks', 'createdAt', 'updatedAt'
+        ])
+        && data.id == testId
+        && data.userId == userId
+        && isOptionalString(data, 'subjectId', 128)
+        && isOptionalString(data, 'subjectName', 120)
+        && isValidString(data.title, 1, 160)
+        && isOptionalString(data, 'instructions', 2000)
+        && data.durationMinutes is number && data.durationMinutes >= 1 && data.durationMinutes <= 360
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 200
+        && data.marksPerCorrect is number && data.marksPerCorrect > 0 && data.marksPerCorrect <= 100
+        && data.negativeMarks is number && data.negativeMarks >= 0 && data.negativeMarks <= 100
+        && data.totalMarks is number && data.totalMarks > 0 && data.totalMarks <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMockQuestion(data, userId, questionId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'testId', 'topicName', 'difficulty', 'question',
+          'options', 'correctIndex', 'orderIndex', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'testId', 'subjectId', 'topicName', 'difficulty',
+          'tags', 'question', 'options', 'correctIndex', 'explanation',
+          'orderIndex', 'createdAt', 'updatedAt'
+        ])
+        && data.id == questionId
+        && data.userId == userId
+        && isValidId(data.testId)
+        && isOptionalString(data, 'subjectId', 128)
+        && isValidString(data.topicName, 1, 140)
+        && data.difficulty in ['easy', 'moderate', 'hard']
+        && (!('tags' in data) || (
+          data.tags is list && data.tags.size() <= 10
+          && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 40))
+        ))
+        && isValidString(data.question, 1, 1200)
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 6
+        && isValidString(data.options[0], 1, 300)
+        && isValidString(data.options[1], 1, 300)
+        && data.correctIndex is number && data.correctIndex >= 0 && data.correctIndex < data.options.size()
+        && isOptionalString(data, 'explanation', 1200)
+        && data.orderIndex is number && data.orderIndex >= 0 && data.orderIndex <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMockAttempt(data, userId, attemptId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'testId', 'testTitle', 'totalQuestions', 'attemptedCount',
+          'correctCount', 'incorrectCount', 'unattemptedCount', 'score', 'totalMarks',
+          'percentage', 'accuracy', 'durationSeconds', 'answers', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'testId', 'testTitle', 'subjectId', 'subjectName',
+          'totalQuestions', 'attemptedCount', 'correctCount', 'incorrectCount',
+          'unattemptedCount', 'score', 'totalMarks', 'percentage', 'accuracy',
+          'durationSeconds', 'answers', 'createdAt'
+        ])
+        && data.id == attemptId
+        && data.userId == userId
+        && isValidId(data.testId)
+        && isValidString(data.testTitle, 1, 160)
+        && isOptionalString(data, 'subjectId', 128)
+        && isOptionalString(data, 'subjectName', 120)
+        && data.totalQuestions is number && data.totalQuestions >= 1 && data.totalQuestions <= 200
+        && data.attemptedCount is number && data.attemptedCount >= 0 && data.attemptedCount <= data.totalQuestions
+        && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= data.attemptedCount
+        && data.incorrectCount is number && data.incorrectCount >= 0 && data.incorrectCount <= data.attemptedCount
+        && data.unattemptedCount is number && data.unattemptedCount >= 0 && data.unattemptedCount <= data.totalQuestions
+        && data.score is number && data.score >= -10000 && data.score <= 10000
+        && data.totalMarks is number && data.totalMarks > 0 && data.totalMarks <= 10000
+        && data.percentage is number && data.percentage >= -100 && data.percentage <= 100
+        && data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.answers is list && data.answers.size() <= 200
+        && (data.answers.size() == 0 || data.answers[0] is map)
+        && data.createdAt is timestamp;
+    }
+
     // User Profile Document
     match /users/{userId} {
       allow get: if isValidId(userId) && isOwner(userId);
@@ -314,8 +419,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'fullName', 'email', 'educationLevel', 'courseOrClass',
-          'institution', 'semesterOrYear', 'dailyStudyHours', 'preferredTimeSlot',
-          'studyGoals', 'onboardingCompleted', 'updatedAt'
+          'institution', 'semesterOrYear', 'dailyStudyHours', 'weeklyStudyGoalHours',
+          'subjectTargetPercent', 'preferredTimeSlot', 'studyGoals',
+          'onboardingCompleted', 'updatedAt'
         ]);
       allow delete: if isValidId(userId) && isOwner(userId);
 
@@ -416,7 +522,9 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'subjectId', 'title', 'content', 'tags', 'hasPdf',
-            'fileName', 'fileSize', 'pageCount', 'updatedAt'
+            'fileName', 'fileSize', 'pageCount', 'mimeType',
+            'description', 'storagePath', 'storageMode', 'uploadedAt',
+            'lastOpenedAt', 'updatedAt'
           ]);
         allow delete: if isValidId(noteId) && isOwner(userId);
       }
@@ -435,7 +543,8 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'subjectId', 'topicName', 'question', 'options', 'correctIndex', 'explanation', 'updatedAt'
+            'subjectId', 'topicName', 'difficulty', 'tags',
+            'question', 'options', 'correctIndex', 'explanation', 'updatedAt'
           ]);
         allow delete: if isValidId(quizId) && isOwner(userId);
       }
@@ -545,6 +654,60 @@ service cloud.firestore {
             'sessionType', 'status', 'isManual', 'notes', 'updatedAt'
           ]);
         allow delete: if isValidId(sessionId) && isOwner(userId);
+      }
+
+      match /mockTests/{testId} {
+        allow get: if isValidId(testId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(testId) && isOwner(userId)
+          && isValidMockTest(incoming(), userId, testId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(testId) && isOwner(userId)
+          && isValidMockTest(incoming(), userId, testId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'subjectId', 'subjectName', 'title', 'instructions',
+            'durationMinutes', 'totalQuestions', 'marksPerCorrect',
+            'negativeMarks', 'totalMarks', 'updatedAt'
+          ]);
+        allow delete: if isValidId(testId) && isOwner(userId);
+      }
+
+      match /mockQuestions/{questionId} {
+        allow get: if isValidId(questionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(questionId) && isOwner(userId)
+          && isValidMockQuestion(incoming(), userId, questionId)
+          && exists(/databases/$(database)/documents/users/$(userId)/mockTests/$(incoming().testId))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(questionId) && isOwner(userId)
+          && isValidMockQuestion(incoming(), userId, questionId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().testId == existing().testId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'subjectId', 'topicName', 'difficulty', 'tags',
+            'question', 'options', 'correctIndex', 'explanation', 'orderIndex', 'updatedAt'
+          ]);
+        allow delete: if isValidId(questionId) && isOwner(userId);
+      }
+
+      match /mockAttempts/{attemptId} {
+        allow get: if isValidId(attemptId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(attemptId) && isOwner(userId)
+          && isValidMockAttempt(incoming(), userId, attemptId)
+          && exists(/databases/$(database)/documents/users/$(userId)/mockTests/$(incoming().testId))
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(attemptId) && isOwner(userId);
       }
     }
   }
